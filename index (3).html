@@ -1,0 +1,161 @@
+<!DOCTYPE html><html lang="id"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1a1c2c">
+<title>CARDVERSE</title>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+:root{color-scheme:dark;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{margin:0;background:#1a1c2c;color:#f4f4f4;font:10px/1.7 'Press Start 2P',monospace}
+main{max-width:480px;margin:auto;padding:12px}
+h1{color:#ffcd75;font-size:20px;text-shadow:3px 3px #b13e53;text-align:center}
+input,button{font:inherit;padding:10px;border:3px solid #f4f4f4;background:#29366f;color:#f4f4f4;border-radius:0;width:100%;margin:5px 0}
+button{background:#38b764;color:#1a1c2c;box-shadow:0 4px #1a6b3a}
+button:disabled{background:#566;box-shadow:none;opacity:.6}
+button.g{background:#b13e53;color:#f4f4f4;box-shadow:0 4px #6b1e2e}
+#msg{color:#ffcd75;min-height:16px}
+.pl{padding:6px;border:3px solid #29366f;margin:4px 0}.pl.on{border-color:#ffcd75;color:#ffcd75}
+.c{min-width:42px;height:58px;background:#f4f4f4;color:#1a1c2c;border:3px solid #333c57;box-shadow:0 4px #0006;display:flex;align-items:center;justify-content:center}
+.c.r{color:#b13e53}.c.up{transform:translateY(-10px)}.c.s{opacity:.5;transform:scale(.8)}.c.big{min-width:64px;height:88px;font-size:14px}
+#hand{display:flex;gap:4px;overflow-x:auto;padding:16px 4px 8px}
+.row{display:flex;gap:4px;justify-content:center;margin:8px 0}
+#mid{min-height:120px;text-align:center}
+#game{position:relative}
+#fx{position:absolute;inset:0;pointer-events:none;overflow:hidden;z-index:5}
+.c.b{background:repeating-linear-gradient(45deg,#29366f 0 4px,#3b5dc9 4px 8px);color:transparent;border-color:#f4f4f4}
+</style></head><body><main>
+<h1>CARDVERSE</h1><div id="msg"></div>
+<section id="lobby">
+<input id="inName" maxlength="10" placeholder="NAMA KAMU">
+<button id="bQuick">⚔ CARI MATCH</button>
+<button id="bNew">+ BUAT ROOM PRIVAT</button>
+<input id="inCode" maxlength="4" placeholder="KODE ROOM">
+<button id="bJoin">MASUK ROOM</button>
+</section>
+<section id="game" hidden><div id="fx"></div>
+<div id="code" style="color:#ffcd75"></div><div id="pl"></div>
+<div id="mid"></div><div id="log"></div>
+<div id="hand"></div>
+<button id="bPlay">MAIN KARTU</button><button id="bPass" class="g">PASS</button>
+<button id="bStart">MULAI</button><button id="bOut" class="g">KELUAR</button>
+</section></main>
+<script type="module">
+import {initializeApp} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import {getAuth,signInAnonymously} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import {getDatabase,ref,get,set,update,onValue,query,orderByChild,equalTo,limitToFirst,onDisconnect} from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
+
+// ===== KONFIGURASI FIREBASE (ganti di sini kalau perlu) =====
+const app=initializeApp({
+ apiKey:"AIzaSyCtsy7207jHzVuXvtKx57Ycef4s9A6SMhU",
+ authDomain:"cardverse-ce3ef.firebaseapp.com",
+ databaseURL:"https://cardverse-ce3ef-default-rtdb.asia-southeast1.firebasedatabase.app",
+ projectId:"cardverse-ce3ef",
+ messagingSenderId:"751419322359",
+ appId:"1:751419322359:web:cdc6527f4890dd9e26c8f2"
+});
+// ============================================================
+const db=getDatabase(app);
+const R=['3','4','5','6','7','8','9','10','J','Q','K','A','2'],S=['♦','♣','♥','♠'];
+const $=s=>document.querySelector(s);
+let me,code=null,room=null,unsub=null,unp=null,pres={},sel=[],busy=false,busyMsg='',pop=false,tk;
+const nm=()=>$('#inName').value.trim().slice(0,10);
+const say=t=>$('#msg').textContent=t;
+const pi=()=>room?room.players.findIndex(p=>p.id==me):-1;
+const rr=c=>ref(db,'rooms/'+c);
+const save=p=>update(rr(code),p).catch(e=>say('Gagal: '+e.message));
+const lbl=c=>R[c>>2]+S[c%4];
+const hd_=k=>(room.hands&&room.hands[k])||[];
+function cardEl(c,cls=''){const d=document.createElement('div');d.className='c '+cls+(c%4%2==0?' r':'');d.textContent=lbl(c);return d}
+const online=()=>{if(code){const pr=ref(db,'presence/'+code+'/'+me);set(pr,true);onDisconnect(pr).remove()}};
+onValue(ref(db,'.info/connected'),s=>{if(s.val())online()});
+function watch(c){code=c;tk=undefined;busy=false;unsub&&unsub();unp&&unp();online();
+ unp=onValue(ref(db,'presence/'+c),s=>{pres=s.val()||{};render()});
+ unsub=onValue(rr(c),s=>{const was=room?room.status:null;room=s.val();if(room&&room.status=='play'&&was&&was!='play')intro();render()},e=>say(e.message))}
+async function create(open){if(!nm())return say('Isi nama dulu');
+ const c=Array.from({length:4},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random()*24|0]).join('');
+ try{await set(rr(c),{open,q:open,status:'wait',host:me,players:[{id:me,name:nm()}],ts:Date.now()});if(open)await set(ref(db,'queue/'+c),Date.now());say('');watch(c)}catch(e){say(e.message)}}
+async function join(c){if(!nm())return say('Isi nama dulu');
+ try{const s=await get(rr(c));if(!s.exists())return say('Room tidak ada');const r=s.val();
+  if(!r.players.some(p=>p.id==me)){if(r.status!='wait'||r.players.length>=2)return say('Room penuh / sudah mulai');
+   await update(rr(c),{players:[...r.players,{id:me,name:nm()}],ts:Date.now(),open:false});await set(ref(db,'queue/'+c),null)}
+  say('');watch(c)}catch(e){say(e.message)}}
+async function quick(){if(!nm())return say('Isi nama dulu');
+ try{const s=await get(ref(db,'queue'));let f=null;
+  for(const k of Object.keys(s.val()||{})){const t=(await get(rr(k))).val();
+   const pr=(await get(ref(db,'presence/'+k))).val()||{};if(t&&t.status=='wait'&&t.players.length<2&&Date.now()-t.ts<12e5&&pr[t.host]){f=k;break}
+   set(ref(db,'queue/'+k),null)}
+  f?join(f):create(true)}catch(e){say(e.message)}}
+function start(){const P=room.players,n=P.length,ids=[...Array(52).keys()],h={};
+ for(let i=51;i>0;i--){const j=Math.random()*(i+1)|0;[ids[i],ids[j]]=[ids[j],ids[i]]}
+ const off=Math.random()*n|0;P.forEach((p,k)=>h[k]=[]);ids.forEach((c,i)=>h[(i+off)%n].push(c));
+ let st=0;for(const k in h){if(h[k].includes(3))st=+k;h[k].sort((a,b)=>a-b)}
+ sel=[];save({status:'play',open:false,hands:h,trick:null,turn:st,winner:null,note:null,log:'3♠ milik '+P[st].name+' → buka bebas!'})}
+function play(){const i=pi(),n=room.players.length,cs=[...sel].sort((a,b)=>a-b),H={};
+ room.players.forEach((p,k)=>H[k]=hd_(k));H[i]=H[i].filter(x=>!cs.includes(x));sel=[];
+ if(!H[i].length){const sc={...(room.scores||{})};room.players.forEach((p,k)=>{if(k!=i){const l=H[k].length;sc[k]=(sc[k]||0)-l;sc[i]=(sc[i]||0)+l}});
+  return save({hands:H,status:'end',winner:i,scores:sc,trick:{cs,by:i}})}
+ save({hands:H,trick:{cs,by:i},turn:(i+1)%n,log:room.players[i].name+' main '+cs.map(lbl).join(' ')})}
+function pass(){const i=pi(),n=room.players.length,x=(i+1)%n;
+ save(room.trick.by==x?{trick:null,turn:x,log:'Semua pass → '+room.players[x].name+' buka bebas'}:{turn:x,log:room.players[i].name+' pass'})}
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+async function intro(){busy=true;sel=[];busyMsg='🔀 Mengocok kartu...';render();
+ try{const fx=$('#fx');fx.innerHTML='';const g=$('#game').getBoundingClientRect();
+  const rel=el=>{const r=el.getBoundingClientRect();return{x:r.left+r.width/2-g.left,y:r.top+r.height/2-g.top}};
+  const C=rel($('#mid')),T=rel($('#pl')),B=rel($('#hand')),D=[];
+  for(let k=0;k<12;k++){const d=document.createElement('div');d.className='c b';d.style.cssText=`position:absolute;left:${C.x-21}px;top:${C.y-29-k}px`;fx.append(d);D.push(d)}
+  D.forEach((d,k)=>{const s=k%2?1:-1,o=`translate(${s*46}px,0) rotate(${s*10}deg)`;
+   d.animate([{transform:'none'},{transform:o},{transform:'none'},{transform:o},{transform:'none'}],{duration:1300,delay:k*25,easing:'steps(6)'})});
+  await sleep(1600);busyMsg='🃏 Membagikan kartu...';render();
+  D.reverse().forEach((d,k)=>{const to=k%2?T:B;
+   d.animate([{transform:'none',opacity:1},{transform:`translate(${to.x-C.x}px,${to.y-C.y}px) rotate(${(k%3-1)*20}deg)`,opacity:.9}],{duration:420,delay:k*85,easing:'steps(5,end)',fill:'forwards'})});
+  await sleep(12*85+550)}catch(e){}
+ $('#fx').innerHTML='';busy=false;pop=true;render()}
+async function leave(){
+ const r=room,c=code,i=pi(),pz={...pres};
+ unsub&&unsub();unp&&unp();unsub=unp=null;room=null;code=null;sel=[];pres={};render();
+ if(!r||i<0)return;
+ try{
+  await set(ref(db,'presence/'+c+'/'+me),null);
+  const others=r.players.filter((p,k)=>k!=i);
+  if(!others.some(o=>pz[o.id])){await set(rr(c),null);await set(ref(db,'queue/'+c),null);await set(ref(db,'presence/'+c),null);return}
+  const sc={};others.forEach((o,k)=>sc[k]=(r.scores&&r.scores[r.players.indexOf(o)])||0);
+  const p={players:others,host:others[0].id,ts:Date.now(),scores:sc,status:'wait',hands:null,trick:null,center:null,turn:null,winner:null,open:!!r.q,note:null};
+  if(r.status=='play'){const l=((r.hands&&r.hands[i])||[]).length;sc[0]+=l;p.note='Lawan keluar, kamu menang +'+l+' poin!'}
+  await update(rr(c),p);
+  if(r.q)await set(ref(db,'queue/'+c),Date.now());
+ }catch(e){say(e.message)}}
+const ok=cs=>{if(!cs.length||cs.some(c=>c>>2!=cs[0]>>2))return false;const t=room.trick;return !t||(cs.length==t.cs.length&&Math.max(...cs)>Math.max(...t.cs))};
+function render(){$('#lobby').hidden=!!room;$('#game').hidden=!room;if(!room)return;
+ const P=room.players,i=pi(),w=room.status,sc=room.scores||{},t=room.trick;
+ $('#code').textContent='ROOM '+code+' · bagikan kode ini';
+ const pl=$('#pl');pl.innerHTML='';
+ P.forEach((p,k)=>{const d=document.createElement('div');d.className='pl'+(w=='play'&&room.turn==k?' on':'');
+  d.textContent=p.name+(k==i?' (kamu)':'')+(k==i||pres[p.id]?'':' ⚠OFFLINE')+(w!='wait'?' 🂠'+hd_(k).length:'')+' ⭐'+(sc[k]||0);pl.append(d)});
+ const off=P.some((p,k)=>k!=i&&!pres[p.id]);
+ const mid=$('#mid');mid.innerHTML='';
+ const key=t?t.by+':'+t.cs.join():'',fresh=tk!==undefined&&!!key&&key!==tk&&!busy;tk=key;
+ if(w!='wait'&&t&&!busy){const b=document.createElement('div');b.className='row';
+  t.cs.forEach((c,k)=>{const e=cardEl(c,'big');b.append(e);
+   if(fresh)e.animate([{transform:`translate(${(k-1)*14}px,${t.by==i?150:-130}px) rotate(${(k%2?1:-1)*18}deg) scale(1.2)`,opacity:.5},{transform:'none',opacity:1}],{duration:380,delay:k*70,easing:'steps(5,end)',fill:'backwards'})});
+  mid.append(b);
+  if(fresh)mid.animate([{transform:'none'},{transform:'translateY(5px)'},{transform:'none'}],{duration:140,delay:420})}
+ $('#log').textContent=busy?busyMsg:w=='wait'?(room.note?room.note+' ':'')+'Menunggu lawan ('+P.length+'/2)...':off?'⚠ Lawan terputus...':w=='end'?'🏆 '+P[room.winner].name+' MENANG!':room.log;
+ const hd=$('#hand');hd.innerHTML='';
+ if(w!='wait'&&i>=0&&!busy){let prev=-1;
+  hd_(i).forEach(c=>{const e=cardEl(c,sel.includes(c)?'up':'');if(prev>=0&&prev>>2!=c>>2)e.style.marginLeft='8px';prev=c;
+   e.onclick=()=>{if(sel.includes(c))sel=sel.filter(x=>x!=c);else if(sel.length&&sel[0]>>2!=c>>2)sel=[c];else sel=[...sel,c];render()};hd.append(e)});
+  if(pop){[...hd.children].forEach((e,k)=>e.animate([{transform:'translateY(30px)',opacity:0},{transform:'none',opacity:1}],{duration:300,delay:k*25,easing:'steps(4,end)',fill:'backwards'}));pop=false}}
+ const my=w=='play'&&room.turn==i&&!busy;
+ if(my)$('#log').textContent+=t?' · balas '+t.cs.length+' kartu':' · buka bebas';
+ $('#bPlay').hidden=$('#bPass').hidden=!my;
+ $('#bPlay').disabled=!ok(sel);$('#bPlay').textContent=sel.length?'MAIN '+sel.map(lbl).join(' '):'MAIN KARTU';
+ $('#bPass').disabled=!t;
+ $('#bStart').hidden=!(room.host==me&&w!='play');$('#bStart').disabled=P.length<2||off;
+ $('#bStart').textContent=w=='end'?'MAIN LAGI':'MULAI'}
+$('#inName').value=localStorage.cv_name||'';$('#inName').oninput=()=>localStorage.cv_name=nm();
+$('#bQuick').onclick=quick;$('#bNew').onclick=()=>create(false);
+$('#bJoin').onclick=()=>join($('#inCode').value.trim().toUpperCase());
+$('#bPlay').onclick=play;$('#bPass').onclick=pass;$('#bStart').onclick=start;
+$('#bOut').onclick=leave;
+try{me=(await signInAnonymously(getAuth(app))).user.uid}catch(e){me=localStorage.cv_id||(localStorage.cv_id=Math.random().toString(36).slice(2))}
+</script></body></html>
